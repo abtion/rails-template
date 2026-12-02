@@ -37,7 +37,7 @@ jobs:
       - name: Brakeman
         run: bin/brakeman
   eslint:
-    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-1'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -50,7 +50,7 @@ jobs:
       - name: lint
         run: npx eslint app/javascript
   markdownlint:
-    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-1'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -63,7 +63,7 @@ jobs:
       - name: lint
         run: npx markdownlint-cli2 './**/*.md'
   stylelint:
-    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-1'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -76,7 +76,7 @@ jobs:
       - name: stylelint
         run: npx stylelint "app/javascript/**/*.scss"
   erb-lint:
-    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-1'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -111,7 +111,7 @@ jobs:
       - name: test
         run: npm run test -- --coverage
   prettier:
-    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-1'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
