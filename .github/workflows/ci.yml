@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   rubocop:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -26,7 +26,7 @@ jobs:
       - name: Rubocop
         run: bin/rubocop --format github
   brakeman:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -37,7 +37,7 @@ jobs:
       - name: Brakeman
         run: bin/brakeman
   eslint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -50,7 +50,7 @@ jobs:
       - name: lint
         run: npx eslint app/javascript
   markdownlint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -63,7 +63,7 @@ jobs:
       - name: lint
         run: npx markdownlint-cli2 './**/*.md'
   stylelint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -76,7 +76,7 @@ jobs:
       - name: stylelint
         run: npx stylelint "app/javascript/**/*.scss"
   erb-lint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -87,7 +87,7 @@ jobs:
       - name: erb-lint
         run: bin/erb_lint --lint-all
   i18n-tasks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -98,7 +98,7 @@ jobs:
       - name: i18n-tasks
         run: bin/i18n-tasks check-normalized
   jest:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -111,7 +111,7 @@ jobs:
       - name: test
         run: npm run test -- --coverage
   prettier:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
@@ -124,7 +124,7 @@ jobs:
       - name: prettier
         run: npx prettier app/javascript --check
   schema:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
 
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432
@@ -159,7 +159,7 @@ jobs:
         run: git diff --exit-code db/schema.rb
 
   assets-precompile:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
 
     env:
       RAILS_ENV: production
@@ -190,7 +190,7 @@ jobs:
         run: bin/rails assets:precompile
 
   rspec:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
 
     env:
       DATABASE_SERVER: postgres://postgres:postgres@localhost:5432
