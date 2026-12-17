@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Boots the Procfile's worker (Sidekiq) and web (Puma) processes the way production does
+# (RAILS_ENV=production, error reporting active) against a local Redis, and fails if either does
+# not come up. It catches gem combinations that only break at boot, which specs cannot see because
+# they run in the test environment: in abtion/respons, redis-client 0.32 crashed the production
+# Sidekiq worker on boot (abtion/respons#1672) while every spec passed.
+#
+# Safety: this must never be able to reach real services.
+# - It refuses to run with RAILS_MASTER_KEY or a credentials key file, so every encrypted
+#   credential is nil. The CI job gives it no secrets either.
+# - REDIS_URL must point at localhost: the queue is never a real one.
+# - SIDEKIQ_CRON_DISABLED stops Sidekiq-Cron from loading its schedule (where the app uses it),
+#   and the check fails if a cron job shows up in Redis anyway.
+# - Error reporting is active but reports to an address nobody listens on.
+# - Puma listens on a local port and only receives the health check request below.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+fail() { echo "boot-smoke: $*" >&2; exit 1; }
+
+[ -z "${RAILS_MASTER_KEY:-}" ] || fail "RAILS_MASTER_KEY is set. Never give this check the credentials key."
+for key in config/master.key config/credentials/*.key; do
+  [ ! -e "$key" ] || fail "$key exists. Never give this check the credentials key."
+done
+
+# The commands production runs, straight from the Procfile.
+procfile_command() { sed -n "s/^$1:[[:space:]]*//p" Procfile; }
+web_command=$(procfile_command web)
+worker_command=$(procfile_command worker)
+[ -n "$web_command" ] || fail "Procfile has no web process"
+
+if [ -n "$worker_command" ] && [ -z "${REDIS_URL:-}" ]; then
+  fail "REDIS_URL must point at a local Redis"
+fi
+case "${REDIS_URL:-redis://localhost}" in
+  redis://localhost[:/]*|redis://localhost|redis://127.0.0.1[:/]*|redis://127.0.0.1) ;;
+  *) fail "REDIS_URL must point at a local Redis, got '${REDIS_URL}'" ;;
+esac
+
+export RAILS_ENV=production
+export SIDEKIQ_CRON_DISABLED=1
+# Production config needs these to be set; the values do not matter here.
+export SECRET_KEY_BASE=${SECRET_KEY_BASE:-dummy}
+export HEROKU_APP_NAME=${HEROKU_APP_NAME:-dummy}
+export SIDEKIQ_USERNAME=${SIDEKIQ_USERNAME:-dummy}
+export SIDEKIQ_PASSWORD=${SIDEKIQ_PASSWORD:-dummy}
+
+tmp=$(mktemp -d)
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# Fails with the process's output if it has exited.
+check_alive() {
+  local pid=$1 name=$2 log=$3
+  kill -0 "$pid" 2>/dev/null && return 0
+  cat "$log"
+  fail "$name exited during boot"
+}
+
+boot_sidekiq() {
+  local log="$tmp/sidekiq.log" pid processes cron_jobs
+  bash -c "exec $worker_command" >"$log" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+
+  # Sidekiq registers itself in the "processes" set once it is up and beating.
+  for _ in $(seq 1 30); do
+    check_alive "$pid" Sidekiq "$log"
+    read -r processes cron_jobs < <(bundle exec ruby -e '
+      require "redis-client"
+      redis = RedisClient.new(url: ENV.fetch("REDIS_URL"))
+      puts "#{redis.call("SCARD", "processes")} #{redis.call("KEYS", "cron_job*").size}"')
+    [ "$cron_jobs" -eq 0 ] || fail "Sidekiq-Cron loaded the schedule ($cron_jobs keys)"
+    if [ "$processes" -gt 0 ]; then
+      echo "boot-smoke: Sidekiq is up"
+      return 0
+    fi
+    sleep 1
+  done
+  cat "$log"
+  fail "Sidekiq did not register within 30 seconds"
+}
+
+boot_puma() {
+  local log="$tmp/puma.log" port=${BOOT_SMOKE_PORT:-3999} pid status
+  PORT=$port PIDFILE="$tmp/puma.pid" bash -c "exec $web_command" >"$log" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+
+  # /up is Rails' health check: it answers 200 once the app has booted and does not touch the
+  # database. force_ssl redirects plain HTTP, so send the header the platform's router adds.
+  for _ in $(seq 1 60); do
+    check_alive "$pid" Puma "$log"
+    status=$(curl -s -o "$tmp/up.html" -w "%{http_code}" -H "X-Forwarded-Proto: https" \
+      "http://127.0.0.1:$port/up" || true)
+    if [ "$status" = "200" ]; then
+      echo "boot-smoke: Puma is up, /up answered 200"
+      return 0
+    fi
+    if [ "$status" != "000" ]; then
+      cat "$log" "$tmp/up.html"
+      fail "Puma answered /up with $status"
+    fi
+    sleep 1
+  done
+  cat "$log"
+  fail "Puma did not answer /up within 60 seconds"
+}
+
+if [ -n "$worker_command" ]; then boot_sidekiq; fi
+boot_puma

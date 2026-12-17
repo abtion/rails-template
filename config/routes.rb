@@ -3,6 +3,9 @@
 require "sidekiq/web"
 
 Rails.application.routes.draw do
+  # Answers 200 once the app has booted, without touching the database (bin/boot-smoke).
+  get "up", to: "rails/health#show", as: :rails_health_check
+
   devise_for :users, controllers: {
     sessions: "users/sessions"
   }
