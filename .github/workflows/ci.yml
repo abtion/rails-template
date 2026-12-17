@@ -194,8 +194,11 @@ jobs:
   # can never reach real services. Never add RAILS_MASTER_KEY or other secrets to this job.
   boot-smoke:
     runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    timeout-minutes: 15
 
     env:
+      # Install only the gems Heroku installs, so code that needs a development or test gem fails.
+      BUNDLE_WITHOUT: development:test
       REDIS_URL: redis://localhost:6379
 
     services:
