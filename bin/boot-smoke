@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Boots the Procfile's worker (Sidekiq) and web (Puma) processes the way production does
+# (RAILS_ENV=production, error reporting active) against a local Redis, and fails if either does
+# not come up. It catches gem combinations that only break at boot, which specs cannot see because
+# they run in the test environment: in abtion/respons, redis-client 0.32 crashed the production
+# Sidekiq worker on boot (abtion/respons#1672) while every spec passed.
+#
+# Sidekiq passes once it has registered in Redis and taken a probe job off its queue (that is the
+# blocking fetch every real job goes through). Puma passes once GET /up answers 200. Sidekiq must
+# still be running once Puma is up.
+#
+# Safety: this must never be able to reach real services.
+# - It refuses to run with RAILS_MASTER_KEY or a credentials key file, so every encrypted
+#   credential is nil, and it drops the caller's environment: apart from what Ruby and Bundler
+#   need to run, the app only sees the variables set here. A real token in a developer's shell
+#   never reaches it.
+# - REDIS_URL must point at an empty Redis on this machine: the queue is never a real one, and no
+#   job is waiting in it.
+# - The database URL points at a port nobody listens on.
+# - SIDEKIQ_CRON_DISABLED stops Sidekiq-Cron from loading its schedule (where the app uses it),
+#   and the check fails if a cron job shows up in Redis anyway.
+# - Error reporting, where the app has it, is active but cannot send anything (see the project
+#   settings below).
+# - The probe job names a class that does not exist, so no job code runs for it (Sidekiq's error
+#   handlers do: they report to the error reporter above).
+# - Puma only receives the health check request below. It binds every interface, as production
+#   does, so on a laptop it is reachable from the local network for the few seconds it runs.
+#
+# The script is the same in every SLA Rails project (it started in abtion/rails-template); only the
+# project settings section differs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+fail() { echo "boot-smoke: $*" >&2; exit 1; }
+
+[ -z "${RAILS_MASTER_KEY:-}" ] || fail "RAILS_MASTER_KEY is set. Never give this check the credentials key."
+for key in config/master.key config/credentials/*.key; do
+  [ ! -e "$key" ] || fail "$key exists. Never give this check the credentials key."
+done
+
+# Start again with only what Ruby, Bundler and this script need from the caller's environment.
+if [ -z "${BOOT_SMOKE_CLEAN_ENV:-}" ]; then
+  keep=(BOOT_SMOKE_CLEAN_ENV=1)
+  for name in $(compgen -e); do
+    case $name in
+      PATH|HOME|USER|LANG|LC_*|TMPDIR|TERM|CI|REDIS_URL|BOOT_SMOKE_PORT) keep+=("$name=${!name}") ;;
+      BUNDLE_GEMFILE|BUNDLE_PATH|BUNDLE_WITHOUT|BUNDLE_WITH|BUNDLE_DEPLOYMENT|BUNDLE_FROZEN) keep+=("$name=${!name}") ;;
+      BUNDLE_APP_CONFIG|GEM_HOME|GEM_PATH|RUBYLIB|RUBYOPT|ASDF_*|MISE_*|RBENV_*) keep+=("$name=${!name}") ;;
+    esac
+  done
+  exec env -i "${keep[@]}" bash bin/boot-smoke "$@"
+fi
+
+# The commands production runs, straight from the Procfile.
+procfile_command() { sed -n "s/^$1:[[:space:]]*//p" Procfile; }
+web_command=$(procfile_command web)
+worker_command=$(procfile_command worker)
+[ -n "$web_command" ] || fail "Procfile has no web process"
+
+# What Heroku and Scalingo set for every Rails app.
+export RAILS_ENV=production
+export RAILS_LOG_TO_STDOUT=enabled
+export RAILS_SERVE_STATIC_FILES=enabled
+# Boot must not need a database: /up does not touch it, and CI has none.
+export DATABASE_URL=postgres://boot-smoke@127.0.0.1:9/boot-smoke
+export SIDEKIQ_CRON_DISABLED=1
+# A queue the worker listens on, for the probe job.
+probe_queue=default
+# Set to 1 if production boot needs Redis even without a worker.
+redis_required=
+
+# --- Project settings: what this app's production config needs at boot. ---------------------------
+# Rollbar is active in production but has no access token (the caller's is dropped), so it sends
+# nothing.
+# Production config needs these to be set; the values do not matter here.
+export SECRET_KEY_BASE=dummy
+export HEROKU_APP_NAME=dummy
+export SIDEKIQ_USERNAME=dummy
+export SIDEKIQ_PASSWORD=dummy
+# --- End of project settings. -------------------------------------------------------------------
+
+if [ -n "$worker_command" ] || [ -n "$redis_required" ]; then
+  [ -n "${REDIS_URL:-}" ] || fail "REDIS_URL must point at a local Redis"
+fi
+if [ -n "${REDIS_URL:-}" ]; then
+  # Compare the parsed host, so userinfo such as redis://localhost:x@example.com cannot slip by.
+  redis_host=$(ruby -ruri -e 'print URI(ARGV[0]).host' "$REDIS_URL") || fail "REDIS_URL is not a URL"
+  case "$redis_host" in
+    localhost|127.0.0.1|::1|"[::1]") ;;
+    *) fail "REDIS_URL must point at a local Redis, got '$REDIS_URL'" ;;
+  esac
+fi
+
+# Runs Ruby with a client for REDIS_URL in `r`.
+redis_eval() {
+  bundle exec ruby -e '
+    require "redis-client"
+    r = RedisClient.new(url: ENV.fetch("REDIS_URL"))
+    eval(ARGV.fetch(0))' "$1"
+}
+
+if [ -n "$worker_command" ] || [ -n "$redis_required" ]; then
+  keys=$(redis_eval 'puts r.call("DBSIZE")') || fail "could not reach Redis at $REDIS_URL"
+  [ "$keys" -eq 0 ] || fail "Redis at $REDIS_URL holds $keys keys. Use an empty Redis, never a dev one."
+fi
+
+tmp=$(mktemp -d)
+pids=()
+sidekiq_pid=
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# Fails with the process's output if it has exited.
+check_alive() {
+  local pid=$1 name=$2 log=$3
+  kill -0 "$pid" 2>/dev/null && return 0
+  cat "$log"
+  fail "$name exited"
+}
+
+boot_sidekiq() {
+  local log="$tmp/sidekiq.log" pid state registered cron_jobs queued
+  bash -c "exec $worker_command" >"$log" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+  sidekiq_pid=$pid
+
+  # Sidekiq registers itself as "hostname:pid:nonce" in the "processes" set once it is up and
+  # beating. Sidekiq-Cron would load its schedule before that.
+  for _ in $(seq 1 30); do
+    check_alive "$pid" Sidekiq "$log"
+    state=$(PID=$pid redis_eval '
+      mine = r.call("SMEMBERS", "processes").any? { |id| id.split(":")[-2] == ENV.fetch("PID") }
+      puts "#{mine ? 1 : 0} #{r.call("KEYS", "cron_job*").size}"') ||
+      { cat "$log"; fail "could not reach Redis at $REDIS_URL"; }
+    read -r registered cron_jobs <<<"$state"
+    [ "$cron_jobs" -eq 0 ] || fail "Sidekiq-Cron loaded the schedule ($cron_jobs keys)"
+    [ "$registered" -eq 1 ] && break
+    sleep 1
+  done
+  if [ "$registered" -ne 1 ]; then
+    cat "$log"
+    fail "Sidekiq did not register within 30 seconds"
+  fi
+  echo "boot-smoke: Sidekiq is up"
+
+  # Registering only proves the heartbeat. Push a job whose class does not exist and wait for a
+  # processor to take it off the queue: that is the blocking fetch every real job goes through. The
+  # job then fails with a NameError and, with retry false, is dropped.
+  QUEUE=$probe_queue redis_eval '
+    require "json"
+    require "securerandom"
+    queue = ENV.fetch("QUEUE")
+    job = { "class" => "BootSmokeProbeJobThatDoesNotExist", "args" => [], "queue" => queue,
+            "retry" => false, "jid" => SecureRandom.hex(12),
+            "created_at" => (Time.now.to_f * 1000).to_i, "enqueued_at" => (Time.now.to_f * 1000).to_i }
+    r.call("SADD", "queues", queue)
+    r.call("LPUSH", "queue:#{queue}", JSON.generate(job))' ||
+    { cat "$log"; fail "could not push the probe job"; }
+  for _ in $(seq 1 30); do
+    check_alive "$pid" Sidekiq "$log"
+    queued=$(QUEUE=$probe_queue redis_eval 'puts r.call("LLEN", "queue:#{ENV.fetch("QUEUE")}")') ||
+      { cat "$log"; fail "could not reach Redis at $REDIS_URL"; }
+    if [ "$queued" -eq 0 ]; then
+      echo "boot-smoke: Sidekiq fetched the probe job from the $probe_queue queue"
+      return 0
+    fi
+    sleep 1
+  done
+  cat "$log"
+  fail "Sidekiq did not fetch the probe job from the $probe_queue queue within 30 seconds"
+}
+
+boot_puma() {
+  local log="$tmp/puma.log" port=${BOOT_SMOKE_PORT:-3999} pid status
+  # Otherwise whatever already listens there would answer /up for a Puma that failed to bind.
+  status=$(curl -s --max-time 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/" || true)
+  [ "$status" = "000" ] || fail "something already listens on port $port; set BOOT_SMOKE_PORT"
+  PORT=$port PIDFILE="$tmp/puma.pid" bash -c "exec $web_command" >"$log" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+
+  # /up is Rails' health check: it answers 200 once the app has booted and does not touch the
+  # database. force_ssl redirects plain HTTP, so send the header the platform's router adds.
+  # --max-time: in cluster mode the master accepts connections before any worker can answer them.
+  for _ in $(seq 1 60); do
+    check_alive "$pid" Puma "$log"
+    status=$(curl -s --max-time 5 -o "$tmp/up.html" -w "%{http_code}" \
+      -H "X-Forwarded-Proto: https" "http://127.0.0.1:$port/up" || true)
+    if [ "$status" = "200" ]; then
+      echo "boot-smoke: Puma is up, /up answered 200"
+      return 0
+    fi
+    if [ "$status" != "000" ]; then
+      cat "$log" "$tmp/up.html"
+      fail "Puma answered /up with $status"
+    fi
+    sleep 1
+  done
+  cat "$log"
+  fail "Puma did not answer /up within 60 seconds"
+}
+
+if [ -n "$worker_command" ]; then boot_sidekiq; fi
+boot_puma
+if [ -n "$worker_command" ]; then check_alive "$sidekiq_pid" Sidekiq "$tmp/sidekiq.log"; fi
+echo "boot-smoke: all processes are up"
