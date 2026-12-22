@@ -189,6 +189,38 @@ jobs:
       - name: run bin/rails assets:precompile
         run: bin/rails assets:precompile
 
+  # Boots Sidekiq and Puma as production does, so a gem combination that breaks either process at
+  # boot fails here instead of in production (abtion/respons#1672). See bin/boot-smoke for why it
+  # can never reach real services. Never add RAILS_MASTER_KEY or other secrets to this job.
+  boot-smoke:
+    runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
+    timeout-minutes: 15
+
+    env:
+      # Install only the gems Heroku installs, so code that needs a development or test gem fails.
+      BUNDLE_WITHOUT: development:test
+      REDIS_URL: redis://localhost:6379
+
+    services:
+      # Heroku Key-Value Store runs Valkey 9, as docker-compose.yml does.
+      redis:
+        image: valkey/valkey:9-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "valkey-cli ping" --health-interval 2s --health-timeout 5s --health-retries 5
+
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+      - name: set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - name: install required apt packages
+        run: sudo apt-get -y install libpq-dev
+      - name: boot Sidekiq and Puma
+        run: bin/boot-smoke
+
   rspec:
     runs-on: ${{ fromJSON(github.actor == 'dependabot[bot]' && vars.DEPENDABOT_RUNNERS || vars.RUNNERS)['linux-2'] }}
 
