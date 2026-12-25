@@ -4,7 +4,7 @@ require "simplecov"
 
 unless ENV.key?("DISABLE_SIMPLECOV")
   SimpleCov.start("rails") do
-    add_filter "vendor"
+    skip "vendor"
     enable_coverage :branch
     primary_coverage :branch
     minimum_coverage(
