@@ -1,1 +1,4 @@
 ^Stopped processing SimpleCov as a previous error not related to SimpleCov has been detected$
+^Coverage report generated for RSpec to coverage/
+^Line coverage: [0-9]* / [0-9]* (
+^Branch coverage: [0-9]* / [0-9]* (
